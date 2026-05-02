@@ -168,15 +168,27 @@ def calc_volume_spike(df: pd.DataFrame, lookback: int = 20) -> float:
         return 0.0
     return float((cur - avg) / avg * 100)
 
-def calc_oi_change(oi_history: list) -> float:
-    if len(oi_history) < 4:
-        return 0.0
+def calc_oi_change(oi_history: list) -> tuple[float, float, float]:
+    """
+    Возвращает (oi_5m, oi_15m, oi_60m):
+    oi_5m  — изменение за последние 5 минут (1 свеча)
+    oi_15m — изменение за последние 15 минут (3 свечи)
+    oi_60m — изменение за последние 60 минут (всё)
+    """
+    if len(oi_history) < 2:
+        return 0.0, 0.0, 0.0
     try:
-        old = float(oi_history[0]["sumOpenInterest"])
-        new = float(oi_history[-1]["sumOpenInterest"])
-        return float((new - old) / old * 100) if old else 0.0
+        def pct(old_val, new_val):
+            return float((new_val - old_val) / old_val * 100) if old_val else 0.0
+
+        newest = float(oi_history[-1]["sumOpenInterest"])
+        prev1  = float(oi_history[-2]["sumOpenInterest"])
+        prev3  = float(oi_history[-4]["sumOpenInterest"]) if len(oi_history) >= 4 else prev1
+        oldest = float(oi_history[0]["sumOpenInterest"])
+
+        return pct(prev1, newest), pct(prev3, newest), pct(oldest, newest)
     except:
-        return 0.0
+        return 0.0, 0.0, 0.0
 
 def calc_ob_pressure(orderbook) -> float:
     """> 0 = давление покупателей, < 0 = продавцов"""
@@ -214,11 +226,21 @@ def score_pump(data: dict) -> tuple[int, list[str]]:
     elif vs > 50:  score += 12; reasons.append(f"📦 Объём +{vs:.0f}% ✅")
     elif vs > 20:  score += 5;  reasons.append(f"📦 Объём +{vs:.0f}%")
 
-    oi = data.get("oi_change", 0)
-    if oi > 3:   score += 20; reasons.append(f"📊 OI +{oi:.1f}% 🔥")
-    elif oi > 1: score += 12; reasons.append(f"📊 OI +{oi:.1f}% ✅")
-    elif oi > 0: score += 5;  reasons.append(f"📊 OI +{oi:.1f}%")
-    elif oi < -2: score -= 10
+    oi5  = data.get("oi_5m",  0)
+    oi15 = data.get("oi_15m", 0)
+    oi60 = data.get("oi_60m", 0)
+    # Спайк за 5 минут — самый важный сигнал
+    if oi5 > 8:    score += 30; reasons.append(f"🔥 OI +{oi5:.1f}% за 5м — ВЗРЫВ!")
+    elif oi5 > 4:  score += 22; reasons.append(f"📊 OI +{oi5:.1f}% за 5м 🔥")
+    elif oi5 > 2:  score += 14; reasons.append(f"📊 OI +{oi5:.1f}% за 5м ✅")
+    elif oi5 > 0:  score += 6;  reasons.append(f"📊 OI +{oi5:.1f}% за 5м")
+    elif oi5 < -3: score -= 10; reasons.append(f"📊 OI {oi5:.1f}% за 5м ❌")
+    # Тренд за 15 минут — подтверждение
+    if oi15 > 5:   score += 10; reasons.append(f"📈 OI +{oi15:.1f}% за 15м ✅")
+    elif oi15 > 2: score += 5;  reasons.append(f"📈 OI +{oi15:.1f}% за 15м")
+    # Общий тренд за 60 минут
+    if oi60 > 10:  score += 8;  reasons.append(f"📈 OI +{oi60:.1f}% за 60м (устойчивый рост)")
+    elif oi60 < -5: score -= 5
 
     cvd = data.get("cvd", 0)
     cvd_trend = data.get("cvd_trend", "flat")
@@ -288,10 +310,19 @@ def score_dump(data: dict) -> tuple[int, list[str]]:
     elif vs > 50:  score += 12; reasons.append(f"📦 Объём +{vs:.0f}% ✅")
     elif vs > 20:  score += 5;  reasons.append(f"📦 Объём +{vs:.0f}%")
 
-    oi = data.get("oi_change", 0)
-    if oi > 2:   score += 15; reasons.append(f"📊 OI +{oi:.1f}% (шорты открываются) ✅")
-    elif oi > 0: score += 7;  reasons.append(f"📊 OI +{oi:.1f}%")
-    elif oi < -2: score += 5; reasons.append(f"📊 OI {oi:.1f}% (позиции закрываются)")
+    oi5  = data.get("oi_5m",  0)
+    oi15 = data.get("oi_15m", 0)
+    oi60 = data.get("oi_60m", 0)
+    # Для дампа: резкий рост OI при падении цены = шорты заходят
+    if oi5 > 8:    score += 25; reasons.append(f"🔥 OI +{oi5:.1f}% за 5м — шорты ломятся!")
+    elif oi5 > 4:  score += 18; reasons.append(f"📊 OI +{oi5:.1f}% за 5м 🔥")
+    elif oi5 > 2:  score += 10; reasons.append(f"📊 OI +{oi5:.1f}% за 5м ✅")
+    elif oi5 > 0:  score += 4;  reasons.append(f"📊 OI +{oi5:.1f}% за 5м")
+    # Падение OI = лонги закрываются = тоже дамп сигнал
+    elif oi5 < -3: score += 8;  reasons.append(f"📊 OI {oi5:.1f}% за 5м (лонги выходят)")
+    if oi15 > 5:   score += 8;  reasons.append(f"📈 OI +{oi15:.1f}% за 15м ✅")
+    elif oi15 < -3: score += 5; reasons.append(f"📉 OI {oi15:.1f}% за 15м (позиции закрываются)")
+    if oi60 < -8:  score += 8;  reasons.append(f"📉 OI {oi60:.1f}% за 60м (устойчивое падение)")
 
     cvd = data.get("cvd", 0)
     cvd_trend = data.get("cvd_trend", "flat")
@@ -370,8 +401,8 @@ async def analyze_coin(client: BinanceClient, symbol: str) -> dict | None:
         breakout    = check_breakout(df, 20)
         breakdown   = check_breakdown(df, 20)
 
-        oi_hist     = await client.get_oi_history(symbol, "5m", 12)
-        oi_change   = calc_oi_change(oi_hist)
+        oi_hist              = await client.get_oi_history(symbol, "5m", 12)
+        oi_5m, oi_15m, oi_60m = calc_oi_change(oi_hist)
 
         funding     = await client.get_funding_rate(symbol)
 
@@ -384,7 +415,9 @@ async def analyze_coin(client: BinanceClient, symbol: str) -> dict | None:
             "volume_spike":  vol_spike,
             "cvd":           cvd,
             "cvd_trend":     cvd_trend,
-            "oi_change":     oi_change,
+            "oi_5m":         oi_5m,
+            "oi_15m":        oi_15m,
+            "oi_60m":        oi_60m,
             "funding_rate":  funding,
             "rsi":           rsi,
             "ema20":         ema20,
@@ -419,6 +452,11 @@ def format_pump(data: dict, score: int, reasons: list[str]) -> str:
 
     reasons_text = "\n".join(f"  {r}" for r in reasons)
 
+    oi5  = data.get("oi_5m",  0)
+    oi15 = data.get("oi_15m", 0)
+    oi60 = data.get("oi_60m", 0)
+    oi_line = f"`{oi5:+.1f}%` / `{oi15:+.1f}%` / `{oi60:+.1f}%`"
+
     return (
         f"🚀 *PUMP СИГНАЛ* — *{symbol}/USDT*\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
@@ -426,6 +464,7 @@ def format_pump(data: dict, score: int, reasons: list[str]) -> str:
         f"⏰ {now} | TF: 5m\n"
         f"⚡ Score: *{score}/100* {strength}\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"📊 OI (5м/15м/60м): {oi_line}\n"
         f"📋 *Причины сигнала:*\n{reasons_text}\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🎯 *Цели:*\n"
@@ -451,6 +490,11 @@ def format_dump(data: dict, score: int, reasons: list[str]) -> str:
 
     reasons_text = "\n".join(f"  {r}" for r in reasons)
 
+    oi5  = data.get("oi_5m",  0)
+    oi15 = data.get("oi_15m", 0)
+    oi60 = data.get("oi_60m", 0)
+    oi_line = f"`{oi5:+.1f}%` / `{oi15:+.1f}%` / `{oi60:+.1f}%`"
+
     return (
         f"📉 *DUMP СИГНАЛ* — *{symbol}/USDT*\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
@@ -458,6 +502,7 @@ def format_dump(data: dict, score: int, reasons: list[str]) -> str:
         f"⏰ {now} | TF: 5m\n"
         f"⚡ Score: *{score}/100* {strength}\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"📊 OI (5м/15м/60м): {oi_line}\n"
         f"📋 *Причины сигнала:*\n{reasons_text}\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🎯 *Цели (шорт):*\n"
