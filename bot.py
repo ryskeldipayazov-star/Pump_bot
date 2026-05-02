@@ -10,8 +10,9 @@ from datetime import datetime, timezone
 import aiohttp
 import pandas as pd
 import numpy as np
-from telegram import Bot
+from telegram import Bot, Update
 from telegram.constants import ParseMode
+from telegram.ext import Application, CommandHandler, ContextTypes
 
 # ============================================================
 # НАСТРОЙКИ
@@ -625,11 +626,26 @@ async def run_backtest(client: BinanceClient, symbols: list[str], top_n=20):
 # ============================================================
 class PumpBot:
     def __init__(self):
-        self.bot = Bot(token=TELEGRAM_TOKEN)
         self.sent_signals: dict[str, float] = {}
         self.signals_this_hour: list[float] = []
+        self.paused: bool = False
+        self.scan_count: int = 0
+        self.start_time: float = time.time()
+        self.app: Application = (
+            Application.builder().token(TELEGRAM_TOKEN).build()
+        )
         init_db()
+        self._register_commands()
 
+    def _register_commands(self):
+        self.app.add_handler(CommandHandler("status",   self.cmd_status))
+        self.app.add_handler(CommandHandler("pause",    self.cmd_pause))
+        self.app.add_handler(CommandHandler("resume",   self.cmd_resume))
+        self.app.add_handler(CommandHandler("settings", self.cmd_settings))
+        self.app.add_handler(CommandHandler("stats",    self.cmd_stats))
+        self.app.add_handler(CommandHandler("help",     self.cmd_help))
+
+    # ── helpers ──────────────────────────────────────────────
     def can_send(self, symbol: str) -> bool:
         now = time.time()
         if now - self.sent_signals.get(symbol, 0) < 3600:
@@ -641,7 +657,7 @@ class PumpBot:
 
     async def send(self, msg: str, symbol: str = ""):
         try:
-            await self.bot.send_message(
+            await self.app.bot.send_message(
                 chat_id=TELEGRAM_CHAT_ID,
                 text=msg,
                 parse_mode=ParseMode.MARKDOWN
@@ -652,16 +668,114 @@ class PumpBot:
         except Exception as e:
             log.error(f"Telegram error: {e}")
 
-    async def run(self):
-        log.info("🚀 Enhanced Pump Bot started")
-        await self.send("✅ *Enhanced Pump Bot запущен!*\n"
-                        "📊 Индикаторы: Volume, OI, CVD, MACD, ATR, Whale, RSI, BB, EMA\n"
-                        "⏱ Сканирование каждые 60 сек...")
+    async def reply(self, update: Update, msg: str):
+        await update.message.reply_text(msg, parse_mode=ParseMode.MARKDOWN)
+
+    # ── команды ──────────────────────────────────────────────
+    async def cmd_help(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        await self.reply(update,
+            "🤖 *Pump Bot — команды*\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "/status   — текущий статус бота\n"
+            "/pause    — приостановить сканирование\n"
+            "/resume   — возобновить сканирование\n"
+            "/settings — текущие настройки\n"
+            "/stats    — статистика сигналов из БД\n"
+            "/help     — это сообщение"
+        )
+
+    async def cmd_status(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        uptime_min = int((time.time() - self.start_time) / 60)
+        hours, mins = divmod(uptime_min, 60)
+        signals_hour = len([t for t in self.signals_this_hour
+                            if time.time() - t < 3600])
+        state = "⏸ ПАУЗА" if self.paused else "✅ АКТИВЕН"
+        await self.reply(update,
+            f"📊 *Статус Pump Bot*\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"Состояние: *{state}*\n"
+            f"Аптайм: `{hours}ч {mins}м`\n"
+            f"Сканов: `{self.scan_count}`\n"
+            f"Сигналов за час: `{signals_hour}/{MAX_SIGNALS_PER_HOUR}`\n"
+            f"Интервал: `{SCAN_INTERVAL}с`"
+        )
+
+    async def cmd_pause(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        if self.paused:
+            await self.reply(update, "⚠️ Бот уже на паузе. Используй /resume чтобы возобновить.")
+            return
+        self.paused = True
+        await self.reply(update,
+            "⏸ *Сканирование приостановлено*\n"
+            "Используй /resume чтобы возобновить."
+        )
+
+    async def cmd_resume(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        if not self.paused:
+            await self.reply(update, "✅ Бот уже активен.")
+            return
+        self.paused = False
+        await self.reply(update,
+            "▶️ *Сканирование возобновлено!*\n"
+            f"Следующий скан через {SCAN_INTERVAL}с."
+        )
+
+    async def cmd_settings(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        await self.reply(update,
+            f"⚙️ *Текущие настройки*\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"MIN\\_SCORE: `{MIN_SCORE}` (минимальный балл)\n"
+            f"SCAN\\_INTERVAL: `{SCAN_INTERVAL}с`\n"
+            f"MIN\\_VOLUME: `${MIN_VOLUME_USDT:,.0f}`\n"
+            f"MAX\\_SIGNALS/ЧАС: `{MAX_SIGNALS_PER_HOUR}`\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"_Чтобы изменить — правь bot.py и перезапусти_"
+        )
+
+    async def cmd_stats(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        try:
+            conn = sqlite3.connect(DB_PATH)
+            c = conn.cursor()
+            c.execute("SELECT COUNT(*) FROM signals")
+            total = c.fetchone()[0]
+            c.execute("SELECT COUNT(*) FROM signals WHERE result_pct > 0")
+            wins = c.fetchone()[0]
+            c.execute("SELECT COUNT(*) FROM signals WHERE result_pct < 0")
+            losses = c.fetchone()[0]
+            c.execute("SELECT AVG(result_pct) FROM signals WHERE result_pct IS NOT NULL")
+            avg = c.fetchone()[0]
+            c.execute("SELECT symbol, score FROM signals ORDER BY timestamp DESC LIMIT 1")
+            last = c.fetchone()
+            conn.close()
+
+            winrate = round(wins / (wins + losses) * 100, 1) if (wins + losses) > 0 else 0
+            avg_str = f"{avg:+.2f}%" if avg is not None else "N/A"
+            last_str = f"`{last[0]}` (score {last[1]})" if last else "нет"
+
+            await self.reply(update,
+                f"📈 *Статистика сигналов*\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n"
+                f"Всего сигналов: `{total}`\n"
+                f"Выиграли: `{wins}` | Проиграли: `{losses}`\n"
+                f"WinRate: `{winrate}%`\n"
+                f"Avg PnL: `{avg_str}`\n"
+                f"Последний: {last_str}"
+            )
+        except Exception as e:
+            await self.reply(update, f"❌ Ошибка получения статистики: {e}")
+
+    # ── основной цикл сканирования ────────────────────────────
+    async def _scan_loop(self):
+        await self.send(
+            "✅ *Enhanced Pump Bot запущен!*\n"
+            "📊 Индикаторы: Volume, OI, CVD, MACD, ATR, Whale, RSI, BB, EMA\n"
+            "⏱ Сканирование каждые 60 сек...\n"
+            "📋 Команды: /help"
+        )
 
         async with aiohttp.ClientSession() as session:
             client = BinanceClient(session)
 
-            # Бэктест при старте (опционально)
             tickers_init = await client.get_ticker_24h()
             top_symbols = sorted(
                 [s for s, t in tickers_init.items()
@@ -673,11 +787,14 @@ class PumpBot:
             bt_report = await run_backtest(client, top_symbols, top_n=15)
             await self.send(bt_report)
 
-            scan_count = 0
             while True:
+                if self.paused:
+                    await asyncio.sleep(5)
+                    continue
+
                 try:
-                    scan_count += 1
-                    log.info(f"Scan #{scan_count}")
+                    self.scan_count += 1
+                    log.info(f"Scan #{self.scan_count}")
                     tickers = await client.get_ticker_24h()
 
                     symbols = sorted(
@@ -692,8 +809,6 @@ class PumpBot:
 
                     for data in results:
                         if data is None: continue
-
-                        # Обязательные фильтры
                         if data["volume_spike"] < 100: continue
                         if data["oi_change"] < 1:      continue
                         if data["cvd"] < 0:            continue
@@ -716,6 +831,14 @@ class PumpBot:
                     log.error(f"Scan error: {e}")
 
                 await asyncio.sleep(SCAN_INTERVAL)
+
+    async def run(self):
+        log.info("🚀 Enhanced Pump Bot started")
+        await self.app.initialize()
+        await self.app.start()
+        await self.app.updater.start_polling(drop_pending_updates=True)
+        log.info("✅ Command polling started")
+        await self._scan_loop()
 
 if __name__ == "__main__":
     asyncio.run(PumpBot().run())
