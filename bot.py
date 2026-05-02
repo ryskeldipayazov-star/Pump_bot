@@ -3,7 +3,8 @@ import logging
 import time
 import json
 import sqlite3
-from datetime import datetime
+import os
+from datetime import datetime, timezone
 import aiohttp
 import pandas as pd
 import numpy as np
@@ -13,8 +14,8 @@ from telegram.constants import ParseMode
 # ============================================================
 # НАСТРОЙКИ
 # ============================================================
-TELEGRAM_TOKEN   = "8658848738:AAEXHEHy8wdYsGZcDgIql2b3peG1QnOXw7Y"
-TELEGRAM_CHAT_ID = "5890423997"
+TELEGRAM_TOKEN   = os.environ.get("TELEGRAM_TOKEN", "")
+TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 MIN_SCORE             = 65
 SCAN_INTERVAL         = 60
 MIN_VOLUME_USDT       = 5_000_000
@@ -479,7 +480,7 @@ def format_signal(data: dict, score: int, details: dict) -> str:
     tp2 = price + atr * 3.0
     sl  = price - atr * 1.5
 
-    now = datetime.utcnow().strftime("%H:%M UTC")
+    now = datetime.now(timezone.utc).strftime("%H:%M UTC")
 
     # Риск-уровень
     if score >= 80:   risk = "🟢 НИЗКИЙ"

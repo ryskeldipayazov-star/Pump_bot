@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Веб-дашборд для Pump Bot — запускается отдельно: python dashboard.py
-Открой браузер: http://localhost:8080
+Открой браузер: http://localhost:5000
 """
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import sqlite3, json, time
@@ -375,7 +375,7 @@ def build_table(rows):
             <td><span class="sym">{sym}</span></td>
             <td>{score_html}</td>
             <td>${price:.6g}</td>
-            <td style="color:var(--accent2)">+{vol:.0f}%</td>
+            <td style="color:var(--accent2)">{vol:+.0f}%</td>
             <td style="color:var(--accent3)">{oi:+.1f}%</td>
             <td>{rsi:.0f}</td>
             <td>{fr_html}</td>
@@ -390,6 +390,10 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args): pass  # тихий режим
 
     def do_GET(self):
+        if self.path not in ("/", ""):
+            self.send_response(404)
+            self.end_headers()
+            return
         total, wins, avg_pnl, rows = get_stats()
         losses = total - wins
         winrate = round(wins / total * 100, 1) if total > 0 else 0
@@ -410,7 +414,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(page.encode("utf-8"))
 
 if __name__ == "__main__":
-    port = 8080
+    port = 5000
     print(f"✅ Dashboard запущен: http://localhost:{port}")
     print("Нажми Ctrl+C чтобы остановить")
-    HTTPServer(("", port), Handler).serve_forever()
+    HTTPServer(("0.0.0.0", port), Handler).serve_forever()
