@@ -414,7 +414,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(page.encode("utf-8"))
 
 if __name__ == "__main__":
-    port = 5000
+    import os
+    port = int(os.environ.get("PORT", 5000))
     print(f"✅ Dashboard запущен: http://localhost:{port}")
     print("Нажми Ctrl+C чтобы остановить")
     HTTPServer(("0.0.0.0", port), Handler).serve_forever()
