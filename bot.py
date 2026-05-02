@@ -536,6 +536,7 @@ class PumpBot:
         self.app.add_handler(CommandHandler("resume",   self.cmd_resume))
         self.app.add_handler(CommandHandler("settings", self.cmd_settings))
         self.app.add_handler(CommandHandler("stats",    self.cmd_stats))
+        self.app.add_handler(CommandHandler("top",      self.cmd_top))
 
     # ─── helpers ─────────────────────────────────────────────
     def can_send(self, symbol: str) -> bool:
@@ -567,14 +568,17 @@ class PumpBot:
         await self.reply(update,
             "🤖 *Pump\\&Dump Bot — команды*\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
+            "/top      — топ\\-5 горячих монет прямо сейчас\n"
             "/status   — текущий статус бота\n"
+            "/stats    — статистика всех сигналов\n"
+            "/settings — текущие настройки\n"
             "/pause    — приостановить сканирование\n"
             "/resume   — возобновить сканирование\n"
-            "/settings — текущие настройки\n"
-            "/stats    — статистика сигналов\n"
-            "/help     — это сообщение\n\n"
-            "🔍 Бот сканирует топ-60 монет по объёму\n"
-            "📊 TF: 5m | Сигналы: PUMP 🚀 и DUMP 📉"
+            "/help     — это сообщение\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "🔍 Сканирует топ\\-60 монет каждые 45с\n"
+            "📊 TF: 5m | Сигналы: PUMP 🚀 и DUMP 📉\n"
+            "📈 OI отслеживается за 5м / 15м / 60м"
         )
 
     async def cmd_status(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -649,6 +653,73 @@ class PumpBot:
             )
         except Exception as e:
             await self.reply(update, f"❌ Ошибка: {e}")
+
+    async def cmd_top(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        await self.reply(update, "🔍 *Сканирую рынок, подожди ~10 сек...*")
+        try:
+            async with aiohttp.ClientSession() as session:
+                client = BinanceClient(session)
+
+                tickers = await client.get_ticker_24h()
+                symbols = sorted(
+                    [s for s, t in tickers.items()
+                     if float(t.get("quoteVolume", 0)) >= MIN_VOLUME_USDT
+                     and s.endswith("USDT")],
+                    key=lambda s: float(tickers[s].get("quoteVolume", 0)),
+                    reverse=True
+                )[:TOP_COINS]
+
+                # Анализируем батчами по 10
+                results = []
+                for i in range(0, len(symbols), 10):
+                    batch = symbols[i:i+10]
+                    batch_res = await asyncio.gather(
+                        *[analyze_coin(client, sym) for sym in batch]
+                    )
+                    results.extend(batch_res)
+                    await asyncio.sleep(0.5)
+
+                # Считаем общий heat score для каждой монеты
+                scored = []
+                for data in results:
+                    if data is None:
+                        continue
+                    ps, _ = score_pump(data)
+                    ds, _ = score_dump(data)
+                    best_score = max(ps, ds)
+                    direction  = "🚀 PUMP" if ps >= ds else "📉 DUMP"
+                    scored.append((best_score, direction, data))
+
+                scored.sort(key=lambda x: x[0], reverse=True)
+                top5 = scored[:5]
+
+                now = datetime.now(timezone.utc).strftime("%H:%M UTC")
+                lines = [f"🔥 *Топ-5 горячих монет* | {now}\n━━━━━━━━━━━━━━━━━━━━"]
+
+                for rank, (sc, direction, d) in enumerate(top5, 1):
+                    sym    = d["symbol"].replace("USDT", "")
+                    vs     = d.get("volume_spike", 0)
+                    oi5    = d.get("oi_5m", 0)
+                    rsi    = d.get("rsi", 50)
+                    cvd_tr = d.get("cvd_trend", "flat")
+                    cvd_em = "↑" if cvd_tr == "growing" else ("↓" if cvd_tr == "falling" else "→")
+
+                    # Полоска силы сигнала
+                    bars = "█" * (sc // 10) + "░" * (10 - sc // 10)
+
+                    lines.append(
+                        f"\n*{rank}. {sym}/USDT* {direction}\n"
+                        f"  Score: `{sc}/100` `{bars}`\n"
+                        f"  Объём: `+{vs:.0f}%` | OI 5м: `{oi5:+.1f}%`\n"
+                        f"  RSI: `{rsi:.0f}` | CVD: `{cvd_em}`\n"
+                        f"  Цена: `${d['price']:.6g}`"
+                    )
+
+                lines.append("\n━━━━━━━━━━━━━━━━━━━━\n_/top — обновить в любой момент_")
+                await self.reply(update, "\n".join(lines))
+
+        except Exception as e:
+            await self.reply(update, f"❌ Ошибка при сканировании: {e}")
 
     # ─── основной цикл ───────────────────────────────────────
     async def _scan_loop(self):
