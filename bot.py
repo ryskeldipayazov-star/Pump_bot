@@ -13,8 +13,8 @@ from telegram.constants import ParseMode
 # ============================================================
 # НАСТРОЙКИ
 # ============================================================
-TELEGRAM_TOKEN   = "ВАШ_ТОКЕН_БОТА"
-TELEGRAM_CHAT_ID = "ВАШ_CHAT_ID"
+TELEGRAM_TOKEN   = "8658848738:AAEXHEHy8wdYsGZcDgIql2b3peG1QnOXw7Y"
+TELEGRAM_CHAT_ID = "5890423997"
 MIN_SCORE             = 65
 SCAN_INTERVAL         = 60
 MIN_VOLUME_USDT       = 5_000_000
