@@ -16,8 +16,8 @@ from telegram.ext import Application, CommandHandler, ContextTypes
 # ============================================================
 # НАСТРОЙКИ
 # ============================================================
-TELEGRAM_TOKEN    = os.environ.get("TELEGRAM_TOKEN",   "")
-TELEGRAM_CHAT_ID  = os.environ.get("TELEGRAM_CHAT_ID", "")
+TELEGRAM_TOKEN    = os.environ.get("TELEGRAM_TOKEN",   "8658848738:AAEXHEHy8wdYsGZcDgIql2b3peG1QnOXw7Y")
+TELEGRAM_CHAT_ID  = os.environ.get("TELEGRAM_CHAT_ID", "5890423997")
 
 MIN_SCORE_PUMP    = 45   # минимальный балл для PUMP сигнала
 MIN_SCORE_DUMP    = 45   # минимальный балл для DUMP сигнала
